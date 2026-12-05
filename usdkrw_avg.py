@@ -63,8 +63,9 @@ def load_keys() -> dict:
     # GitHub 자동 실행용: 환경변수(저장소 Secrets)에서도 읽음
     for name in ("ECOS", "FRED"):
         if not keys.get(name) and os.environ.get(f"{name}_KEY"):
-            keys[name] = os.environ[f"{name}_KEY"].strip()
-    return keys
+            keys[name] = os.environ[f"{name}_KEY"]
+    # 복사·붙여넣기 때 섞여 들어간 공백·줄바꿈·따옴표 제거 (인증키에는 공백이 없음)
+    return {k: "".join(v.split()).strip("\"'") for k, v in keys.items()}
 
 
 KST = timezone(timedelta(hours=9))
