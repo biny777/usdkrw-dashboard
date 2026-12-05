@@ -1,0 +1,46 @@
+name: 대시보드 갱신
+
+on:
+  schedule:
+    - cron: "17 23 * * *"    # 매일 08:17 (한국 시간)
+    - cron: "47 9 * * 1-5"   # 평일 18:47 (한국 시간)
+  workflow_dispatch:          # Actions 탭에서 'Run workflow'로 즉시 갱신
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 데이터 받아 대시보드 만들기
+        env:
+          ECOS_KEY: ${{ secrets.ECOS_KEY }}
+          FRED_KEY: ${{ secrets.FRED_KEY }}
+        run: |
+          mkdir -p _site
+          python usdkrw_avg.py --no-open --out _site/index.html
+          cp web/* _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

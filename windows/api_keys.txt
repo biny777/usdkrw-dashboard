@@ -1,0 +1,9 @@
+﻿# 대시보드용 API 인증키 (= 뒤에 키를 붙여넣고 저장하세요)
+#
+# 한국은행 ECOS 인증키 - 한국 M2 표시에 필요 (무료)
+#   https://ecos.bok.or.kr/api/#/  (주소창에 그대로 복사) → 회원가입 → 인증키 신청
+ECOS=
+
+# FRED 인증키 - 없어도 됨. 미국 M2/금리 받기가 자주 실패할 때만 넣으세요 (무료)
+#   https://fred.stlouisfed.org/docs/api/api_key.html
+FRED=
