@@ -65,7 +65,13 @@ def load_keys() -> dict:
         if not keys.get(name) and os.environ.get(f"{name}_KEY"):
             keys[name] = os.environ[f"{name}_KEY"]
     # 복사·붙여넣기 때 섞여 들어간 공백·줄바꿈·따옴표 제거 (인증키에는 공백이 없음)
-    return {k: "".join(v.split()).strip("\"'") for k, v in keys.items()}
+    clean = {}
+    for k, v in keys.items():
+        v = "".join(v.split()).strip("\"'")
+        if "=" in v:                       # 'ECOS=키' 처럼 이름까지 붙여 넣은 경우
+            v = v.split("=", 1)[1].strip("\"'")
+        clean[k] = v
+    return clean
 
 
 KST = timezone(timedelta(hours=9))
