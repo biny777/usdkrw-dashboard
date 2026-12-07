@@ -71,6 +71,11 @@ def load_keys() -> dict:
         if "=" in v:                       # 'ECOS=키' 처럼 이름까지 붙여 넣은 경우
             v = v.split("=", 1)[1].strip("\"'")
         clean[k] = v
+    if clean.get("ECOS"):
+        v = clean["ECOS"]
+        kinds = [n for n, ok in (("영문대문자", any(c.isupper() for c in v)), ("영문소문자", any(c.islower() for c in v)),
+                                 ("숫자", any(c.isdigit() for c in v)), ("기타문자", any(not c.isalnum() for c in v))) if ok]
+        print(f"ECOS 키 확인: {len(v)}자, {'·'.join(kinds)}")   # 키 값은 출력하지 않음
     return clean
 
 
