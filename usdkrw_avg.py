@@ -466,6 +466,8 @@ def main() -> int:
             print(f"{'한국' if name == 'kr' else '미국'} M2를 받아오지 못했습니다 ({e})")
     try:
         gold = gold_block(f_gold.result(), fx_series)
+        g = gold["sum"]
+        print(f"  국제 금     : {g['usd']:>10,.1f} $/oz  ({g['date']})  · 원화 환산 1돈 {g['don']:,.0f}원")
     except Exception as e:
         gold = {"error": str(e)}
         print(f"금 시세를 받아오지 못했습니다 ({e})")
