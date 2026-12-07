@@ -48,7 +48,7 @@ ECOS_API = ("https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/200/"
 
 
 def load_keys() -> dict:
-    """api_keys.txt 의 ECOS=..., FRED=... 줄을 읽음"""
+    """api_keys.txt 의 ECOS=..., FRED=..., DATAGO=... 줄을 읽음"""
     keys = {}
     try:
         with open(KEY_FILE, encoding="utf-8-sig") as f:
@@ -61,15 +61,16 @@ def load_keys() -> dict:
     except FileNotFoundError:
         pass
     # GitHub 자동 실행용: 환경변수(저장소 Secrets)에서도 읽음
-    for name in ("ECOS", "FRED"):
+    for name in ("ECOS", "FRED", "DATAGO"):
         if not keys.get(name) and os.environ.get(f"{name}_KEY"):
             keys[name] = os.environ[f"{name}_KEY"]
     # 복사·붙여넣기 때 섞여 들어간 공백·줄바꿈·따옴표 제거 (인증키에는 공백이 없음)
     clean = {}
     for k, v in keys.items():
         v = "".join(v.split()).strip("\"'")
-        if "=" in v:                       # 'ECOS=키' 처럼 이름까지 붙여 넣은 경우
-            v = v.split("=", 1)[1].strip("\"'")
+        for prefix in (f"{k}=", f"{k}_KEY="):  # 'ECOS=키' 처럼 이름까지 붙여 넣은 경우
+            if v.upper().startswith(prefix):
+                v = v[len(prefix):].strip("\"'")
         clean[k] = v
     if clean.get("ECOS"):
         v = clean["ECOS"]
@@ -321,6 +322,78 @@ def gold_block(gold: dict, fx: dict) -> dict:
     }}
 
 
+KRX_GOLD_API = ("https://apis.data.go.kr/1160100/{svc}/getGoldPriceInfo?serviceKey={key}"
+                "&resultType=json&numOfRows=1000&pageNo={page}&beginBasDt={start}&likeSrtnCd=4020000")
+KRX_GOLD_CODE = "04020000"   # KRX 금시장 '금 99.99_1Kg' (종가 단위: 원/g)
+
+
+def fetch_krx_gold(start: date, keys: dict) -> dict:
+    """KRX 금시장 일별 종가 (원/g) {date: price} — 공공데이터포털 인증키 필요"""
+    key = keys.get("DATAGO")
+    if not key:
+        raise LookupError("NO_KEY")
+    from urllib.parse import quote
+    qkey = key if "%" in key else quote(key, safe="")   # 일반 인증키(Decoding)·Encoding 키 모두 허용
+    errors = []
+    for svc in ("GetGeneralProductInfoService_V2", "GetGeneralProductInfoService"):
+        try:
+            out, page = {}, 1
+            while True:
+                raw = http_get(KRX_GOLD_API.format(svc=svc, key=qkey, page=page,
+                                                   start=start.strftime("%Y%m%d")), timeout=30)
+                try:
+                    data = json.loads(raw)
+                except ValueError:
+                    txt = raw.decode("utf-8", errors="ignore")
+                    for code in ("SERVICE_KEY_IS_NOT_REGISTERED_ERROR", "SERVICE_ACCESS_DENIED_ERROR",
+                                 "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR", "Unauthorized"):
+                        if code in txt:
+                            raise RuntimeError(code)
+                    raise RuntimeError(txt.strip()[:120] or "응답 오류")
+                resp = data.get("response", {})
+                head = resp.get("header", {})
+                if head.get("resultCode") not in ("00", "0", None):
+                    raise RuntimeError(f"{head.get('resultCode')} {head.get('resultMsg', '')}")
+                body = resp.get("body", {})
+                items = (body.get("items") or {}).get("item") or []
+                if isinstance(items, dict):
+                    items = [items]
+                for it in items:
+                    if str(it.get("srtnCd", "")).strip() != KRX_GOLD_CODE:
+                        continue
+                    try:
+                        d = datetime.strptime(str(it["basDt"]), "%Y%m%d").date()
+                        out[d] = float(it["clpr"])
+                    except (KeyError, ValueError):
+                        continue
+                total = int(body.get("totalCount") or 0)
+                if page * 1000 >= total or not items or page >= 10:
+                    break
+                page += 1
+            if len(out) >= 2:
+                return dict(sorted(out.items()))
+            errors.append(f"{svc}: 데이터 없음")
+        except Exception as e:
+            errors.append(f"{svc}: {e}")
+    raise RuntimeError(" / ".join(errors))
+
+
+def krx_block(krx: dict, intl_krw_don: list) -> dict:
+    """KRX 금 (원/g, 원/돈) + 국제 금 원화 환산 대비 프리미엄"""
+    days = list(krx)
+    don = [[d.isoformat(), round(v * DON_G)] for d, v in krx.items()]
+    last, prev = krx[days[-1]], krx[days[-2]]
+    intl = {d: v for d, v in intl_krw_don} if intl_krw_don else {}
+    prem = None
+    for d in reversed(days):               # KRX 와 국제 금 날짜가 모두 있는 가장 최근 날
+        iv = intl.get(d.isoformat())
+        if iv:
+            prem = {"date": d.isoformat(), "pct": (krx[d] * DON_G / iv - 1) * 100}
+            break
+    return {"don": don, "sum": {"date": days[-1].isoformat(), "gram": last, "don": last * DON_G,
+                                "chg": (last / prev - 1) * 100, "prem": prem}}
+
+
 def m2_summary(levels: dict, start: date) -> tuple:
     """전년동월대비 증가율 시계열과 요약"""
     yoy = {}
@@ -375,7 +448,7 @@ def print_report(fx: dict, ust: dict, years: int) -> None:
 
 # ───────────────────────── 대시보드 HTML ─────────────────────────
 def build_html(fx_series, fx_sum, ust_series, ust_sum, years, ust_error, ust_src=None, m2=None,
-               span=10, avg_start=None, gold=None):
+               span=10, avg_start=None, gold=None, krx=None):
     payload = {
         "years": years,
         "span": span,
@@ -389,6 +462,7 @@ def build_html(fx_series, fx_sum, ust_series, ust_sum, years, ust_error, ust_src
         "ustSrc": ust_src,
         "m2": m2 or {},
         "gold": gold or {},
+        "krx": krx or {},
     }
     data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     return HTML_TEMPLATE.replace("__DATA__", data)
@@ -432,6 +506,7 @@ def main() -> int:
     f_us_m2 = pool.submit(fetch_us_m2, m2_from, today, keys)
     f_kr_m2 = pool.submit(fetch_kr_m2, m2_from, today, keys)
     f_gold = pool.submit(fetch_gold, start, today)
+    f_krx = pool.submit(fetch_krx_gold, start, keys)
     try:
         fx_series = f_fx.result()
         if len(fx_series) < 2:
@@ -471,6 +546,16 @@ def main() -> int:
     except Exception as e:
         gold = {"error": str(e)}
         print(f"금 시세를 받아오지 못했습니다 ({e})")
+    try:
+        krx = krx_block(f_krx.result(), gold.get("krw"))
+        k = krx["sum"]
+        prem = f" · 국제 대비 {k['prem']['pct']:+.1f}%" if k["prem"] else ""
+        print(f"  KRX 금      : {k['gram']:>10,.0f} 원/g   ({k['date']})  · 1돈 {k['don']:,.0f}원{prem}")
+    except LookupError:
+        krx = {"error": "NO_KEY"}
+    except Exception as e:
+        krx = {"error": str(e)}
+        print(f"KRX 금 시세를 받아오지 못했습니다 ({e})")
     pool.shutdown(wait=False)
 
     fx_sum = summarize({d: v for d, v in fx_series.items() if d >= avg_start})
@@ -478,7 +563,7 @@ def main() -> int:
 
     with open(out_html, "w", encoding="utf-8") as f:
         f.write(build_html(fx_series, fx_sum, ust_series, ust_sum, args.years, ust_error, ust_src, m2,
-                           span, avg_start, gold))
+                           span, avg_start, gold, krx))
     print(f"대시보드 저장: {out_html}")
     if not args.no_open:
         open_file(out_html)
@@ -510,7 +595,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 :root{
   --bg:#f4f6fa; --surface-1:#ffffff; --surface-2:#eef1f6; --border:#e3e7ee;
   --text-primary:#191c22; --text-secondary:#5f6672; --text-tertiary:#8a919c;
-  --grid:#edf0f4; --series-1:#257de0; --series-2:#6a4ce2; --series-3:#00b894; --series-4:#f47230; --series-gold:#d99a00;
+  --grid:#edf0f4; --series-1:#257de0; --series-2:#6a4ce2; --series-3:#00b894; --series-4:#f47230; --series-gold:#d99a00; --series-gold-kr:#b8641a;
   --up:#e03b3c; --down:#1f6fd1; --accent:#257de0;
 }
 *{box-sizing:border-box}
@@ -677,6 +762,15 @@ footer a{color:var(--text-secondary)}
     </section>
   </div>
 
+  <section class="card panel">
+    <div class="panel-head">
+      <div class="panel-title">KRX 금시장<span class="muted">금 99.99 · 원 / 1돈 (3.75g)</span></div>
+      <div class="legend" id="lgKrx"><span><i class="sw-line" style="background:var(--series-gold-kr)"></i>KRX 종가 (원/돈)</span></div>
+    </div>
+    <div class="m2-kpi" id="kKrx"></div>
+    <div class="chart short" id="cKrx"></div>
+  </section>
+
   <div class="section-title">통화량 · 광의통화 M2 (전년 동월 대비 증가율)</div>
   <div class="grid2">
     <section class="card panel">
@@ -706,6 +800,7 @@ footer a{color:var(--text-secondary)}
     환율: 유럽중앙은행(ECB) 고시환율 · <a href="https://frankfurter.dev" target="_blank">Frankfurter API</a> — 국내 매매기준율과 몇 원 차이가 날 수 있습니다.<br>
     <span id="ustFoot">금리: 미국채 10년물 (Constant Maturity) · <a href="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve" target="_blank">미 재무부</a> / <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank">FRED DGS10</a> — 미국 날짜 기준이라 하루 늦게 반영됩니다.</span><br>
     금: COMEX 금 선물 최근월물(GC=F) 종가 · Yahoo Finance — 원화 환산 = 달러/온스 × 그날 환율 ÷ 31.1035g × 3.75g. 세금·수수료가 붙는 국내 금 거래소(KRX)·금은방 가격과는 차이가 있습니다.<br>
+    KRX 금: 한국거래소 금시장 '금 99.99_1Kg' 종가(원/g) · 금융위원회 일반상품시세정보(공공데이터포털) — 영업일 다음 날 오후에 반영됩니다. 프리미엄 = KRX 가격 ÷ 국제 금 원화 환산 − 1.<br>
     M2: 한국은행 <a href="https://ecos.bok.or.kr" target="_blank">ECOS</a> (161Y005, 평잔·계절조정) · 미국 연준 H.6 · <a href="https://fred.stlouisfed.org/series/M2SL" target="_blank">FRED M2SL</a> — 월별 통계라 한국은 약 2개월, 미국은 약 1개월 늦게 발표됩니다.
   </footer>
 </div>
@@ -930,6 +1025,28 @@ function m2Block(code, kpiId, chartId, lgId, color, name, levelFmt){
 }
 m2Block('kr', 'kKr', 'cKr', 'lgKrWrap', 'var(--series-3)', '한국 M2', v => `${fmt(v/1000,1)}<small>조원</small>`);
 m2Block('us', 'kUs', 'cUs', 'lgUsWrap', 'var(--series-4)', '미국 M2', v => `$${fmt(v/1000,2)}<small>조</small>`);
+
+// ── KRX 금 ──
+(() => {
+  const K = D.krx || {};
+  if (!K.don) {
+    $('lgKrx').style.display = 'none'; $('cKrx').style.display = 'none';
+    $('kKrx').outerHTML = K.error === 'NO_KEY'
+      ? `<div class="keybox"><b>공공데이터포털 인증키가 필요합니다.</b><br>
+        ① <a href="https://www.data.go.kr/data/15094805/openapi.do" target="_blank">공공데이터포털 '금융위원회_일반상품시세정보'</a> 에서 로그인 후 <b>활용신청</b><br>
+        ② 마이페이지 → 개발계정에서 <b>일반 인증키(Decoding)</b> 복사<br>
+        ③ PC: <code>api_keys.txt</code> 에 <code>DATAGO=키</code> · 폰: GitHub 비밀 <code>DATAGO_KEY</code> 에 등록</div>`
+      : `<div class="keybox"><b>KRX 금 시세를 불러오지 못했습니다.</b><br>${K.error || ''}</div>`;
+    return;
+  }
+  const s = K.sum;
+  const prem = s.prem ? `<br>국제 금 원화 환산보다 <b>${s.prem.pct>0?'+':''}${fmt(s.prem.pct,1)}%</b> ${s.prem.pct>=0?'비쌈':'쌈'} (${s.prem.date})` : '';
+  $('kKrx').innerHTML = `<div class="value num">${fmt(s.don,0)}<small>원/돈</small></div>
+    <div class="meta num">${chip(s.chg,'%',2)} 전일 대비 · 1g ${fmt(s.gram,0)}원 · ${s.date} 기준${prem}</div>`;
+  makeChart($('cKrx'), K.don.map(([d,v]) => ({t:new Date(d+'T00:00:00'), d, v})), null, 'var(--series-gold-kr)',
+    {name:'KRX 금 (원/돈)', unit:'원', dec:0, yDec:0, yFmt: v => `${fmt(v/10000,0)}만`,
+     tip: p => `<div class="d">${p.d}</div><b class="num">${fmt(p.v,0)}원</b><span style="color:var(--text-secondary);margin-left:6px">/1돈 · 1g ${fmt(p.v/3.75,0)}원</span>`});
+})();
 
 // ── 금 시세 ──
 (() => {

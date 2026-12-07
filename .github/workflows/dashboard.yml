@@ -27,6 +27,7 @@ jobs:
         env:
           ECOS_KEY: ${{ secrets.ECOS_KEY }}
           FRED_KEY: ${{ secrets.FRED_KEY }}
+          DATAGO_KEY: ${{ secrets.DATAGO_KEY }}
         run: |
           mkdir -p _site
           python usdkrw_avg.py --no-open --out _site/index.html

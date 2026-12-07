@@ -7,3 +7,8 @@ ECOS=
 # FRED 인증키 - 없어도 됨. 미국 M2/금리 받기가 자주 실패할 때만 넣으세요 (무료)
 #   https://fred.stlouisfed.org/docs/api/api_key.html
 FRED=
+
+# 공공데이터포털 인증키 - KRX 금시세 표시에 필요 (무료)
+#   https://www.data.go.kr/data/15094805/openapi.do  → 로그인 → 활용신청
+#   마이페이지 → 개발계정 → '일반 인증키(Decoding)' 를 복사해서 붙여넣기
+DATAGO=
