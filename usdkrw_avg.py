@@ -323,7 +323,7 @@ def gold_block(gold: dict, fx: dict) -> dict:
     }}
 
 
-KRX_GOLD_API = ("https://apis.data.go.kr/1160100/{svc}/getGoldPriceInfo?serviceKey={key}"
+KRX_GOLD_API = ("https://apis.data.go.kr/1160100/{svc}?serviceKey={key}"
                 "&resultType=json&numOfRows=1000&pageNo={page}&beginBasDt={start}&likeSrtnCd=4020000")
 KRX_GOLD_CODE = "04020000"   # KRX 금시장 '금 99.99_1Kg' (종가 단위: 원/g)
 
@@ -336,7 +336,8 @@ def fetch_krx_gold(start: date, keys: dict) -> dict:
     from urllib.parse import quote
     qkey = key if "%" in key else quote(key, safe="")   # 일반 인증키(Decoding)·Encoding 키 모두 허용
     errors = []
-    for svc in ("GetGeneralProductInfoService_V2", "GetGeneralProductInfoService"):
+    for svc in ("GetGeneralProductInfoService_V2/getGoldPriceInfo_V2",
+                "service/GetGeneralProductInfoService/getGoldPriceInfo"):
         try:
             out, page = {}, 1
             while True:
