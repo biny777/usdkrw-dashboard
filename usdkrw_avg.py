@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -339,8 +340,13 @@ def fetch_krx_gold(start: date, keys: dict) -> dict:
         try:
             out, page = {}, 1
             while True:
-                raw = http_get(KRX_GOLD_API.format(svc=svc, key=qkey, page=page,
-                                                   start=start.strftime("%Y%m%d")), timeout=30)
+                try:
+                    raw = http_get(KRX_GOLD_API.format(svc=svc, key=qkey, page=page,
+                                                       start=start.strftime("%Y%m%d")), timeout=30)
+                except urllib.error.HTTPError as he:      # 서버가 보낸 오류 내용까지 기록
+                    body = he.read().decode("utf-8", errors="ignore")
+                    body = " ".join(body.replace("<", " <").split())[:200]
+                    raise RuntimeError(f"HTTP {he.code} {body}")
                 try:
                     data = json.loads(raw)
                 except ValueError:
