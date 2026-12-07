@@ -269,6 +269,58 @@ def fetch_kr_m2(start: date, end: date, keys: dict) -> dict:
     return dict(sorted(out.items()))
 
 
+YAHOO_CHART = ("https://{host}/v8/finance/chart/GC%3DF?period1={p1}&period2={p2}"
+               "&interval=1d&includePrePost=false")
+TROY_OZ_G = 31.1034768   # 1트로이온스 = 31.1034768 g
+DON_G = 3.75             # 1돈 = 3.75 g
+
+
+def fetch_gold(start: date, end: date) -> dict:
+    """국제 금 선물(COMEX, GC=F) 일별 종가 (달러/온스) {date: price}"""
+    p1 = int(datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp())
+    p2 = int(datetime.now(timezone.utc).timestamp())
+    errors = []
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        try:
+            data = json.loads(http_get_robust(YAHOO_CHART.format(host=host, p1=p1, p2=p2), timeout=30))
+            res = data["chart"]["result"][0]
+            off = res.get("meta", {}).get("gmtoffset", 0)
+            closes = res["indicators"]["quote"][0]["close"]
+            out = {}
+            for ts, c in zip(res.get("timestamp", []), closes):
+                if c is not None:
+                    out[datetime.fromtimestamp(ts + off, timezone.utc).date()] = float(c)
+            if len(out) >= 2:
+                return dict(sorted(out.items()))
+            errors.append(f"{host}: 데이터 없음")
+        except Exception as e:
+            errors.append(f"{host}: {e}")
+    raise RuntimeError(" / ".join(errors))
+
+
+def gold_block(gold: dict, fx: dict) -> dict:
+    """달러/온스 + 원화 환산(원/1돈, 원/g)"""
+    fx_days = sorted(fx)
+    usd, krw = [], []
+    i = 0
+    for d, v in gold.items():
+        while i + 1 < len(fx_days) and fx_days[i + 1] <= d:
+            i += 1
+        if fx_days[i] > d:
+            continue                       # 그날 이전 환율이 없음
+        rate = fx[fx_days[i]]
+        usd.append([d.isoformat(), round(v, 2)])
+        krw.append([d.isoformat(), round(v * rate / TROY_OZ_G * DON_G)])
+    if len(usd) < 2:
+        raise RuntimeError("환산할 데이터 부족")
+    last_usd, prev_usd = usd[-1][1], usd[-2][1]
+    last_don = krw[-1][1]
+    return {"usd": usd, "krw": krw, "sum": {
+        "date": usd[-1][0], "usd": last_usd, "usd_chg": (last_usd / prev_usd - 1) * 100,
+        "don": last_don, "gram": last_don / DON_G, "don_chg": (last_don / krw[-2][1] - 1) * 100,
+    }}
+
+
 def m2_summary(levels: dict, start: date) -> tuple:
     """전년동월대비 증가율 시계열과 요약"""
     yoy = {}
@@ -323,7 +375,7 @@ def print_report(fx: dict, ust: dict, years: int) -> None:
 
 # ───────────────────────── 대시보드 HTML ─────────────────────────
 def build_html(fx_series, fx_sum, ust_series, ust_sum, years, ust_error, ust_src=None, m2=None,
-               span=10, avg_start=None):
+               span=10, avg_start=None, gold=None):
     payload = {
         "years": years,
         "span": span,
@@ -336,6 +388,7 @@ def build_html(fx_series, fx_sum, ust_series, ust_sum, years, ust_error, ust_src
         "ustError": ust_error,
         "ustSrc": ust_src,
         "m2": m2 or {},
+        "gold": gold or {},
     }
     data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     return HTML_TEMPLATE.replace("__DATA__", data)
@@ -378,6 +431,7 @@ def main() -> int:
     f_ust = pool.submit(fetch_ust10, start, today)
     f_us_m2 = pool.submit(fetch_us_m2, m2_from, today, keys)
     f_kr_m2 = pool.submit(fetch_kr_m2, m2_from, today, keys)
+    f_gold = pool.submit(fetch_gold, start, today)
     try:
         fx_series = f_fx.result()
         if len(fx_series) < 2:
@@ -410,6 +464,11 @@ def main() -> int:
         except Exception as e:
             m2[name] = {"error": str(e)}
             print(f"{'한국' if name == 'kr' else '미국'} M2를 받아오지 못했습니다 ({e})")
+    try:
+        gold = gold_block(f_gold.result(), fx_series)
+    except Exception as e:
+        gold = {"error": str(e)}
+        print(f"금 시세를 받아오지 못했습니다 ({e})")
     pool.shutdown(wait=False)
 
     fx_sum = summarize({d: v for d, v in fx_series.items() if d >= avg_start})
@@ -417,7 +476,7 @@ def main() -> int:
 
     with open(out_html, "w", encoding="utf-8") as f:
         f.write(build_html(fx_series, fx_sum, ust_series, ust_sum, args.years, ust_error, ust_src, m2,
-                           span, avg_start))
+                           span, avg_start, gold))
     print(f"대시보드 저장: {out_html}")
     if not args.no_open:
         open_file(out_html)
@@ -449,7 +508,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 :root{
   --bg:#f4f6fa; --surface-1:#ffffff; --surface-2:#eef1f6; --border:#e3e7ee;
   --text-primary:#191c22; --text-secondary:#5f6672; --text-tertiary:#8a919c;
-  --grid:#edf0f4; --series-1:#257de0; --series-2:#6a4ce2; --series-3:#00b894; --series-4:#f47230;
+  --grid:#edf0f4; --series-1:#257de0; --series-2:#6a4ce2; --series-3:#00b894; --series-4:#f47230; --series-gold:#d99a00;
   --up:#e03b3c; --down:#1f6fd1; --accent:#257de0;
 }
 *{box-sizing:border-box}
@@ -596,6 +655,26 @@ footer a{color:var(--text-secondary)}
     <div class="chart" id="cUst"></div>
   </section>
 
+  <div class="section-title">금 시세 · 국제 금 선물 (COMEX)</div>
+  <div class="grid2">
+    <section class="card panel">
+      <div class="panel-head">
+        <div class="panel-title">국제 금<span class="muted">달러 / 트로이온스</span></div>
+        <div class="legend" id="lgGoldUsd"><span><i class="sw-line" style="background:var(--series-gold)"></i>달러/온스</span></div>
+      </div>
+      <div class="m2-kpi" id="kGoldUsd"></div>
+      <div class="chart short" id="cGoldUsd"></div>
+    </section>
+    <section class="card panel">
+      <div class="panel-head">
+        <div class="panel-title">원화 환산<span class="muted">원 / 1돈 (3.75g)</span></div>
+        <div class="legend" id="lgGoldKrw"><span><i class="sw-line" style="background:var(--series-gold)"></i>원/돈</span></div>
+      </div>
+      <div class="m2-kpi" id="kGoldKrw"></div>
+      <div class="chart short" id="cGoldKrw"></div>
+    </section>
+  </div>
+
   <div class="section-title">통화량 · 광의통화 M2 (전년 동월 대비 증가율)</div>
   <div class="grid2">
     <section class="card panel">
@@ -624,6 +703,7 @@ footer a{color:var(--text-secondary)}
   <footer>
     환율: 유럽중앙은행(ECB) 고시환율 · <a href="https://frankfurter.dev" target="_blank">Frankfurter API</a> — 국내 매매기준율과 몇 원 차이가 날 수 있습니다.<br>
     <span id="ustFoot">금리: 미국채 10년물 (Constant Maturity) · <a href="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve" target="_blank">미 재무부</a> / <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank">FRED DGS10</a> — 미국 날짜 기준이라 하루 늦게 반영됩니다.</span><br>
+    금: COMEX 금 선물 최근월물(GC=F) 종가 · Yahoo Finance — 원화 환산 = 달러/온스 × 그날 환율 ÷ 31.1035g × 3.75g. 세금·수수료가 붙는 국내 금 거래소(KRX)·금은방 가격과는 차이가 있습니다.<br>
     M2: 한국은행 <a href="https://ecos.bok.or.kr" target="_blank">ECOS</a> (161Y005, 평잔·계절조정) · 미국 연준 H.6 · <a href="https://fred.stlouisfed.org/series/M2SL" target="_blank">FRED M2SL</a> — 월별 통계라 한국은 약 2개월, 미국은 약 1개월 늦게 발표됩니다.
   </footer>
 </div>
@@ -743,7 +823,7 @@ function makeChart(host, data, avg, color, opt){
     niceTicks(lo, hi).forEach(tv => {
       el('line', {x1:m.l, x2:W-m.r, y1:y(tv), y2:y(tv), stroke:'var(--grid)', 'stroke-width':1}, svg);
       const tx = el('text', {x:m.l-10, y:y(tv)+4, 'text-anchor':'end', fill:'var(--text-tertiary)', 'font-size':11.5, class:'num'}, svg);
-      tx.textContent = fmt(tv, opt.yDec);
+      tx.textContent = opt.yFmt ? opt.yFmt(tv) : fmt(tv, opt.yDec);
     });
     // x labels (month starts)
     const spanMonths = (t1 - t0) / (30.4*864e5);
@@ -848,6 +928,26 @@ function m2Block(code, kpiId, chartId, lgId, color, name, levelFmt){
 }
 m2Block('kr', 'kKr', 'cKr', 'lgKrWrap', 'var(--series-3)', '한국 M2', v => `${fmt(v/1000,1)}<small>조원</small>`);
 m2Block('us', 'kUs', 'cUs', 'lgUsWrap', 'var(--series-4)', '미국 M2', v => `$${fmt(v/1000,2)}<small>조</small>`);
+
+// ── 금 시세 ──
+(() => {
+  const G = D.gold || {};
+  const parts = [['usd','kGoldUsd','cGoldUsd','lgGoldUsd'], ['krw','kGoldKrw','cGoldKrw','lgGoldKrw']];
+  if (!G.usd) {
+    parts.forEach(([, k, c, lg]) => { $(lg).style.display = 'none'; $(c).style.display = 'none';
+      $(k).outerHTML = `<div class="keybox"><b>금 시세를 불러오지 못했습니다.</b><br>${G.error || ''}</div>`; });
+    return;
+  }
+  const s = G.sum, toPts = a => a.map(([d,v]) => ({t:new Date(d+'T00:00:00'), d, v}));
+  $('kGoldUsd').innerHTML = `<div class="value num">$${fmt(s.usd,1)}<small>/oz</small></div>
+    <div class="meta num">${chip(s.usd_chg,'%',2)} 전일 대비<br>${s.date} 기준</div>`;
+  $('kGoldKrw').innerHTML = `<div class="value num">${fmt(s.don,0)}<small>원/돈</small></div>
+    <div class="meta num">${chip(s.don_chg,'%',2)} 전일 대비 (환율 포함)<br>1g ${fmt(s.gram,0)}원</div>`;
+  makeChart($('cGoldUsd'), toPts(G.usd), null, 'var(--series-gold)', {name:'국제 금 (달러/온스)', unit:'', dec:1, yDec:0,
+    tip: p => `<div class="d">${p.d}</div><b class="num">$${fmt(p.v,1)}</b><span style="color:var(--text-secondary);margin-left:6px">/온스</span>`});
+  makeChart($('cGoldKrw'), toPts(G.krw), null, 'var(--series-gold)', {name:'금 원화 환산 (원/돈)', unit:'원', dec:0, yDec:0, yFmt: v => `${fmt(v/10000,0)}만`,
+    tip: p => `<div class="d">${p.d}</div><b class="num">${fmt(p.v,0)}원</b><span style="color:var(--text-secondary);margin-left:6px">/1돈 · 1g ${fmt(p.v/3.75,0)}원</span>`});
+})();
 
 const renderAll = () => charts.forEach(c => c.render());
 renderAll();
